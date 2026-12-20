@@ -1,0 +1,145 @@
+\chapter{总体方案}
+
+\section{选题背景与任务分析}
+
+课程要求使用 Scrapy 框架抓取两个性质相近的影视评分网站，
+完成原始数据保存、数据清洗、跨站整合、Excel 汇总和统计分析。任务对数据量和字段完整度提出了明确
+要求：每个网站同一类型的有效影片不少于 200 部，两个网站共同出现的影片
+不少于 20 部；每部影片需要包含片名、导演、主演（不少于 3 位）、影片
+类型、制片国家/地区、上映日期、片长、评分、评价人数和想看人数等字段。
+
+我选择的影片类型是\textbf{动画}。
+首先，我先检查了豆瓣电影、猫眼、淘票票和时光网。豆瓣电影的
+动画分类数据最终由 \texttt{/j/} 接口加载，而豆瓣的 robots 协议明确禁止
+该路径；猫眼、淘票票和时光网的 robots 限制都不适合直接抓取。
+因此，在AI的建议下，我们找到了两个外国的影视评分网站， AlloCiné 和 Rotten Tomatoes。
+
+AlloCiné 和 Rotten Tomatoes 都属于影视评分与口碑领域，均提供明确的
+Animation（动画）分类、公开列表页和无需登录的影片详情页。AlloCiné 是
+法语影视网站，Rotten Tomatoes 是英语影视网站，二者在页面语言、评分
+人数格式和字段完整度上存在差异，但可以通过统一清洗规则映射到课程要求
+的十个标准字段。
+
+但需要说明的是，在不同国家（地区）上映的影片往往片名有显著差异，
+即使是同一语言的电影亦是如此。法语网站与英语网站对同一部电影可能
+使用完全不同的发行名，因此如何在不误配不同影片的前提下识别同一部
+电影，是跨站整合的重要难点。
+
+\section{数据源与页面路径}
+
+\subsection{AlloCiné 动画分类}
+
+AlloCiné 动画分类入口为
+\url{https://www.allocine.fr/films/genre-13026/}，列表页通过
+\texttt{?page=N} 参数翻页，每页大约包含 20 张影片卡片。浏览器中页面
+默认按 Popularité（热度）排序，图~\ref{fig:allocine-page} 中可以看到
+“Genre : Animation”和“Trier par Popularité”。项目在 spider 中预置
+22 个列表页请求，按“列表页卡片位置”记录候选排名，再进入每个影片的
+详情页。
+
+AlloCiné 详情页的 JSON-LD 中的 \texttt{Movie} 节点能够提供片名、
+类型、导演、片长和评分；同页 \texttt{@graph} 中的人员节点用于解析
+导演和演员；页面内嵌的 \texttt{jsEntities} 提供制片国家/地区、上映日期
+和想看人数。如果 JSON-LD 中没有演员，程序还会读取页面顶栏
+“Avec”区域的 HTML 链接作为备用来源。
+
+\subsection{Rotten Tomatoes 动画分类}
+
+ Rotten Tomatoes 的动画入口如下：
+\begin{center}
+  \small\url{https://www.rottentomatoes.com/browse/movies_at_home/genres:animation~sort:critic_highest}
+\end{center}
+列表页实际通过公开的 \texttt{cnapi} JSON 接口加载，响应中的
+\texttt{pageInfo.endCursor} 决定下一页地址，程序最多追踪 12 页列表。
+该入口按 Tomatometer 从高到低排列。
+
+影片详情以服务端 HTML 为主。程序同时读取 JSON-LD、
+\texttt{media-scorecard-json} 评分卡、\texttt{person-item} 人员节点
+和 \texttt{item-label}/\texttt{item-value} 信息条目，从中提取片名、
+导演、主演、类型、上映日期、片长、观众平均分和观众评价人数区间。
+Rotten Tomatoes 页面没有提供制片国家/地区，也没有提供课程所说的
+“想看人数”；因此非共有影片的制片国家/地区保留“未提供”，想看人数在
+清洗后记为 0。图~\ref{fig:rottentomatoes-page} 是浏览器中查看
+\textit{Coco} 详情页的截图，其中可以看到片长 1h 49m、动画类型和
+评分卡所在页面结构。
+
+两个网站的入口地址、翻页方式和主要字段结构汇总在表~\ref{tab:sources} 中。
+
+\begin{table}[htbp]
+  \centering
+  \caption{两站入口、翻页方式和主要解析位置}\label{tab:sources}
+  \scriptsize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{>{\raggedright\arraybackslash}p{2.2cm}
+    >{\raggedright\arraybackslash}p{5.2cm}
+    >{\raggedright\arraybackslash}p{6.2cm}}
+    \toprule
+    项目 & AlloCiné & Rotten Tomatoes \\
+    \midrule
+    分类入口 &
+    \url{https://www.allocine.fr/films/genre-13026/} &
+    \url{https://www.rottentomatoes.com/browse/movies_at_home/genres:animation~sort:critic_highest} \\
+    列表翻页 &
+    \texttt{?page=N}，每页约 20 部影片，最多请求 22 页 &
+    \texttt{cnapi} 返回 \texttt{endCursor}，最多追踪 12 页 \\
+    默认顺序 & Popularité（热度） & Tomatometer 从高到低 \\
+    详情解析 &
+    JSON-LD、\texttt{@graph}、\texttt{jsEntities}；演员缺失时读 HTML &
+    JSON-LD、评分卡 JSON、HTML 人员节点和影片信息条目 \\
+    主要缺失项 & 个别影片演员或导演不足 & 无制片国家/地区、无想看人数 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{抓取范围与数据字段}
+
+Scrapy 的 \texttt{MovieItem} 保留了 20 个原始字段：来源网站、影片编号、
+详情页网址、候选排名、片名、原始标题、导演、主演、类型、国家/地区、
+原始上映日期、原始片长、原始评分、评分满分、原始评价人数、原始想看
+人数、评论人评分、观众评分、原始语言和抓取时间。这样做的目的是不在
+爬取阶段提前丢弃后续匹配和统计可能用到的信息。
+
+清洗和整合阶段对应课程要求的十个标准字段：片名、导演、主演、影片类型、
+制片国家/地区、上映日期、片长、评分、评价人数和想看人数。其中片长统一
+为整数分钟，评分统一为十分制并保留两位小数，评价人数和想看人数统一为
+整数。
+
+本次正式抓取共得到 AlloCiné 原始记录 302 条、Rotten Tomatoes 原始记录
+301 条。清洗时按照“片名、上映日期、片长、导演、至少 3 位主演、评分、
+评价人数均有效”的完整度规则去重和筛选，最终得到 AlloCiné 有效影片
+266 部、Rotten Tomatoes 有效影片 294 部，两个网站成功匹配的共有影片
+96 部。AlloCiné 被筛去的 36 条记录均与主演不足 3 位有关，其中 4 条
+还缺少导演；Rotten Tomatoes 被筛去的 7 条记录中，6 条与主演不足 3 位
+有关，1 条缺少片长。表~\ref{tab:data-count} 汇总了数据量变化。
+
+\begin{table}[htbp]
+  \centering
+  \caption{原始数据、有效数据与共有影片数量}\label{tab:data-count}
+  \small
+  \begin{tabular}{>{\raggedright\arraybackslash}p{3.9cm}rr
+    >{\raggedright\arraybackslash}p{6.0cm}}
+    \toprule
+    阶段 & AlloCiné & Rotten Tomatoes & 说明 \\
+    \midrule
+    原始抓取记录 & 302 & 301 & 分别保存为一个原始 JSON 文件 \\
+    完整有效记录 & 266 & 294 & 均超过 200 部，共有 96 部匹配成功 \\
+    被筛除记录 & 36 & 7 & 主因是主演不足 3 位或关键字段缺失 \\
+    Excel 共有影片页行数 & \multicolumn{2}{c}{192} & 96 对影片，每对上下相邻两行 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+抓取完成后，原始文件保留在 \texttt{data/raw/} 目录，清洗结果写入
+\texttt{data/processed/}，最终七个工作表写入
+\texttt{影视口碑信息汇总.xlsx}。
+
+\section{总体方案与实验环境}
+
+整个工程由四部分组成：Scrapy 爬取与原始 JSON 保存、离线清洗与跨站
+匹配、Excel 与统计分析、图表和报告素材生成。爬虫遵守 robots 协议，
+每个域名同时只发出 1 个请求，下载间隔为 3 秒，并开启 AutoThrottle；
+整个流程没有登录、没有使用代理池，也没有绕过网站访问限制。
+
+实验使用 Windows 11 环境，主要软件版本为：Python 3.13.7、Scrapy 2.20.0、
+beautifulsoup4 4.13.4、lxml 6.2.1、openpyxl 3.1.5、matplotlib 3.10.1、
+Pillow 11.2.1。

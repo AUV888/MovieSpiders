@@ -1,0 +1,227 @@
+\chapter{系统设计与实现}
+
+\section{总体架构与调用关系}
+
+工程按照“爬虫—原始数据—清洗加工—统计与图表”的顺序组织。
+\path{run_all.py} 是一键入口，依次执行两个 Scrapy spider、
+数据清洗与 Excel 脚本、图表脚本；若原始 JSON 已存在，可使用
+\texttt{--skip-crawl} 跳过联网爬取，重新生成全部结果。调用关系如下：
+
+\begin{verbatim}
+run_all.py
+  -> python -m scrapy crawl allocine_animation
+  -> python -m scrapy crawl rottentomatoes_animation
+  -> process_movies.py（清洗、匹配、Excel、统计分析、自检）
+  -> make_charts.py（读取 CSV 与日志，生成图和报告截图）
+\end{verbatim}
+
+在 Scrapy 内部，spider 的 \texttt{start()} 产生列表页请求；
+\texttt{parse\_list()} 从列表卡片或游标 JSON 取出详情链接并继续请求；
+\texttt{parse\_detail()} 解析详情字段并生成 \texttt{MovieItem}；
+\texttt{RawJsonPipeline} 按详情页 URL 去重并收集 item，在 spider 关闭
+时写出一个 JSON 数组。数据处理脚本只读取原始文件，不重新访问网站，
+因此可以离线重复计算。
+
+\section{Scrapy 工程实现}
+
+\subsection{Item、配置与中间件}
+
+\texttt{items.py} 中只定义 \texttt{MovieItem}
+类，它继承 \texttt{scrapy.Item}，用 \texttt{scrapy.Field()} 声明
+来源、编号、详情网址、候选排名、片名、原始标题、导演、主演、类型、
+国家/地区、原始日期、原始片长、原始评分、评分满分、原始评价人数、
+原始想看人数、评论人评分、观众评分、原始语言和抓取时间共 20 个字段。
+Item 不提前做清洗，从而保留后续匹配和重新计算所需的原始信息。
+
+\texttt{scrapy.cfg} 指定默认配置模块为 \texttt{movie\_project.settings}。
+\texttt{settings.py} 中的关键配置如下，重试状态码为 429 和常见 5xx
+错误，项目使用普通浏览器 UA，未使用代理池或高频并发。
+
+\begin{verbatim}
+ROBOTSTXT_OBEY = True
+CONCURRENT_REQUESTS = 2
+CONCURRENT_REQUESTS_PER_DOMAIN = 1
+DOWNLOAD_DELAY = 3.0
+DOWNLOAD_DELAY_JITTER = 0.5
+AUTOTHROTTLE_ENABLED = True
+AUTOTHROTTLE_START_DELAY = 3.0
+AUTOTHROTTLE_MAX_DELAY = 12.0
+AUTOTHROTTLE_TARGET_CONCURRENCY = 1.0
+DOWNLOAD_TIMEOUT = 45
+RETRY_TIMES = 2
+CLOSESPIDER_ITEMCOUNT = 300
+\end{verbatim}
+
+\path{middlewares.py} 中保留了 Scrapy 自动生成的
+\texttt{MovieProjectSpiderMiddleware} 和
+\texttt{MovieProjectDownloaderMiddleware} 两个占位类，方法体默认放行
+请求、响应和异常，且未在 \texttt{settings.py} 中启用。
+
+\subsection{两个 Spider 与 Pipeline}
+
+\texttt{AllocineAnimationSpider} 的 \texttt{name} 为
+\texttt{allocine\_animation}。\texttt{start()} 以异步生成器形式产生
+\texttt{?page=1} 到 \texttt{?page=22} 的列表请求；
+\texttt{parse\_list()} 用 BeautifulSoup 读取
+\texttt{.card.entity-card} 和 \texttt{a.meta-title-link}，按每页 20 张
+卡片计算 \texttt{candidate\_rank} 后请求详情页；
+\texttt{parse\_detail()} 读取 JSON-LD、\texttt{@graph} 和内嵌
+\texttt{jsEntities}，复核动画类型，并解析片名、导演、主演、国家/地区、
+日期、片长、评分、评价人数和想看人数，缺少评分或评价人数时跳过。
+
+\noindent\texttt{RottenTomatoesAnimationSpider} 的 \texttt{name} 为
+\texttt{rottentomatoes\_animation}。\texttt{start()} 先请求公开
+\texttt{cnapi} 列表接口；\texttt{parse\_list()} 读取
+\texttt{grid.list} 中的链接，并读取游标信息中的 \texttt{hasNextPage}
+和 \texttt{endCursor} 生成下一页请求（最多 12 页）；
+\texttt{parse\_detail()} 读取 JSON-LD、评分卡 \texttt{\#media-scorecard-json}、
+人员节点和影片信息条目，优先采用五分制 \texttt{averageRating}，若不存在
+则使用百分比换算。该页面没有国家/地区和想看人数，因此 spider 写入空
+字符串，交由清洗阶段处理。
+
+两个 spider 都有 \path{as_string_list()} 和 \path{has_animation()} 两个
+辅助方法；AlloCiné 还使用 \path{read_jsonld_movie()}、
+\path{read_jsonld_graph()}、\path{read_js_entities()} 和
+\path{read_film_id()}；Rotten Tomatoes 还使用
+\path{read_jsonld_movie()}、\path{read_scorecard()} 和
+\path{read_media_id()}。它们分别完成列表化、动画类型复核、JSON 读取和
+来源编号提取，解析失败时由调用方记录日志或跳过当前条目。
+
+\texttt{RawJsonPipeline} 是唯一启用的 item pipeline，优先级为 300。
+它的 \texttt{from\_crawler()} 读取 \texttt{RAW\_DATA\_DIR} 并关联
+spider，\texttt{open\_spider()} 确定输出路径；
+\texttt{process\_item(item)} 检查 \texttt{source\_url} 是否已在
+\texttt{seen\_urls} 中，未重复时转成字典追加到 \texttt{items} 并返回
+原 item；\texttt{close\_spider()} 写出包含 \texttt{source}、
+\texttt{category}、\texttt{scraped\_at}、\texttt{count} 和
+\texttt{items} 的 JSON，并用 \texttt{try/finally} 关闭文件。
+
+\section{数据清洗与标准化}
+
+\path{process_movies.py} 先读取两个原始 JSON，再依次执行逐条清洗、来源
+核对、按 \texttt{source\_id} 去重、不完整记录过滤和排序。排序使用
+Python 内置的 \texttt{list.sort()}，规则是
+评分从高到低，评分相同时评价人数从高到低，因此前 100 条就是每站 TOP100。
+
+\begin{itemize}
+  \item \textbf{文本：} \texttt{clean\_text()} 把全角空格替换为普通空格，
+        将连续空白压成一个空格并去掉首尾空白；列表逐项清洗后用“ / ”连接。
+  \item \textbf{日期：} \texttt{normalize\_date()} 识别
+        \texttt{YYYY-M-D}、斜杠或点分隔、英文月份、年月和仅年份。
+        只给年月补日 1，只给年份补 \texttt{01-01}。例如
+        \texttt{2026-7-1} 变为 \texttt{2026-07-01}，
+        \texttt{2019} 变为 \texttt{2019-01-01}，
+        \texttt{Nov 22, 2017, Wide} 变为 \texttt{2017-11-22}。
+  \item \textbf{片长：} \texttt{parse\_runtime()} 支持 ISO 8601 和中英文
+        表达式，例如 \texttt{PT01H49M00S} 与 \texttt{1h 49m} 都得到 109，
+        \texttt{2 小时 28 分钟} 与 \texttt{148 min} 都得到 148。
+  \item \textbf{评分：} \texttt{normalize\_score()} 按
+        \(S=10\times S_{\text{raw}}/S_{\max}\) 换算，保留两位小数并限制在
+        \([0,10]\)；非法值或满分非正时返回 0.0。实际两站抓到的
+        \texttt{score\_max} 均为 5。
+  \item \textbf{人数：} \texttt{parse\_number()} 去掉逗号，识别“万”
+        “亿”和字母 w，用 \texttt{int(round(...))} 取整。例如
+        \texttt{1.2 万} 转为 12000，\texttt{12,345 人想看} 转为 12345，
+        \texttt{25,000+ Ratings} 取区间下界 25000。
+  \item \textbf{匹配键：} \texttt{normalize\_title()} 做 NFKD 规范化并
+        去掉组合重音，转小写、处理 \texttt{œ}、\texttt{æ} 和
+        \texttt{\&} 等特殊字符，再用空格连接单词片段；该过程保留日文
+        等非拉丁文字，避免整个标题被清成空串。匹配键不改变 Excel 展示
+        片名。
+\end{itemize}
+
+\texttt{clean\_one\_item()} 把一条原始记录转为十个标准字段，并把来源、
+编号、网址、候选排名、原始评分、全部候选片名和标准化导演姓名写入辅助
+字段。国家/地区为空时先记为“未提供”。\texttt{clean\_source\_data()}
+再要求片名、上映日期、导演、至少 3 位主演、片长、评分和评价人数均
+有效。
+
+\section{跨站匹配、Excel 与综合口碑分}
+
+\subsection{跨站匹配与 Excel}
+
+跨站匹配分为片名匹配和元数据兜底两个阶段。AlloCiné 的
+\texttt{title} 是法语主标题，\texttt{alternateName} 可能是英文名、
+日文罗马音原题或其他别名，并不一定是英文标题。\texttt{make\_title\_keys()}
+因此同时保留 \texttt{title} 和 \texttt{original\_title} 两个候选，
+标准化并去重，不再因为存在别名就丢弃主标题。
+
+\texttt{make\_title\_lookup()} 用 Rotten Tomatoes 的全部候选键与年份
+建立索引。\texttt{match\_by\_titles()} 尝试两边所有候选片名组合，
+允许年份相差一年、片长相差不超过 8 分钟；所有合格组合交给
+\texttt{sort\_title\_candidates()} 按年份差优先、片长差其次进行分配，
+并保证每条记录最多使用一次。
+
+对片名阶段仍未匹配的记录，\texttt{match\_by\_metadata()} 才使用导演、
+年份和片长兜底。无片名证据时规则更严格：导演集合必须完全相同、上映
+年份必须相同、片长差不超过 2 分钟，而且双方都只能有这一个候选；任何
+一方存在两个以上可能对象时放弃匹配。例如影片《千与千寻》
+\textit{Le Voyage de Chihiro} 的另名是罗马音原题\textit{Sen to Chihiro no Kamikakushi}，与 RT 的
+\textit{Spirited Away} 没有共同标题，但两站导演均为 Hayao Miyazaki，
+年份均为 2002，片长均为 125 分钟且候选唯一，因此可以正确匹配。
+
+本次 96 对共有影片中，87 对由候选片名命中，9 对由元数据唯一命中；
+配对保持一一对应，没有影片被重复匹配。匹配后，共有影片中 RT 记录为
+“未提供”的国家/地区使用 AlloCiné 对应字段补齐，非共有影片不作推测。
+
+\texttt{write\_excel()} 用 openpyxl 生成七个工作表。前两个全表和两个
+TOP100 使用十个标准字段；共有影片表增加“数据来源”并按 96 对影片展开
+为 192 行，同一对上下相邻；热度表和综合口碑表使用课程指定字段。所有表
+统一设置深蓝底白字表头、冻结首行、自动筛选、自动换行和列宽，评分与
+综合分格式为 \texttt{0.00}。工作表结构见表~\ref{tab:sheets}。
+
+\begin{table}[htbp]
+  \centering
+  \caption{最终 Excel 的七个工作表}\label{tab:sheets}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{>{\raggedright\arraybackslash}p{6.2cm}r
+    >{\raggedright\arraybackslash}p{5.3cm}}
+    \toprule
+    工作表名称 & 行数 & 内容与排序 \\
+    \midrule
+    \texttt{1-AlloCiné-动画} & 266 & 全部有效影片，评分、评价人数降序 \\
+    \texttt{2-Rotten Tomatoes-动画} & 294 & 全部有效影片，规则同上 \\
+    \texttt{3-AlloCiné-动画-TOP100} & 100 & 第一张表的前 100 条 \\
+    \texttt{4-Rotten Tomatoes-动画-TOP100} & 100 & 第二张表的前 100 条 \\
+    \texttt{5-双网站-动画-共有影片} & 192 & 96 对上下相邻，含“数据来源” \\
+    \texttt{6-双网站-动画-热度-TOP20} & 20 & 按评价人数与想看人数之和降序 \\
+    \texttt{7-双网站-动画-综合口碑-TOP20} & 20 & 按综合口碑分降序，同分按评价人数 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{综合口碑分与统计分析}
+
+设两站评分为 \(S_A,S_R\)，评价人数为 \(N_A,N_R\)，想看人数为
+\(W_A,W_R\)。课程展示热度仍取 \(T_A=N_A+W_A\)、\(T_R=N_R+W_R\)；
+综合口碑分的证据量则取
+\(E_A=\max(N_A,W_A)\)、\(E_R=\max(N_R,W_R)\)，对数证据权重为
+\(w_A=\ln(1+E_A)\)、\(w_R=\ln(1+E_R)\)。综合口碑分为：
+
+\begin{equation}
+  S_w=\frac{w_A S_A+w_R S_R}{w_A+w_R},\qquad
+  C=10-\left|S_A-S_R\right|.\label{eq:parts}
+\end{equation}
+\begin{equation}
+  S=0.90S_w+0.10C.
+  \label{eq:composite}
+\end{equation}
+
+\(S_w\) 是证据量加权评分，\(C\) 是两站一致性项，最终结果四舍五入到
+两位小数。综合权重取评价人数和想看人数的较大值，而不是直接相加：
+两种行为可能来自同一批观众，相加会重复计入证据；取较大值表示“至少
+有这么多人参与评价或表达想看”。RT 没有想看人数，标准字段按课程要求
+记为 0，此时 \(\max(N_R,0)=N_R\)，自然退化为以评价人数作为证据量。
+AlloCiné 则取两种信号中较强的一项。该公式仍然鼓励评分高、观众参与
+规模大且两站分差小的影片排在前面。
+
+\texttt{analyze()} 只计算平均评分、平均差、评分差最大的 5 部影片、
+综合排名平均变化，没有再做其他额外分析。名次变化以 RT 单站排名为基准：
+\(\Delta R=R_{\text{RT}}-R_{\text{综合}}\)，负值表示综合名次下降，
+正值表示上升；排序只比较分数，同分时保持原顺序，没有再写复杂的并列
+排名规则。\texttt{check\_result\_file()} 重新打开最终 Excel 后只做
+基本检查：工作表数量与顺序、每站是否不少于 200 部、共有影片是否不少于
+20 部，没有逐行检查所有字段；结果写入
+\path{outputs/analysis/verification.json}。
+

@@ -1,0 +1,283 @@
+\chapter{测试执行、结果分析与总结}
+
+\section{测试执行情况}
+
+\subsection{执行命令与运行日志}
+
+在工程根目录执行 \texttt{python run\_all.py}，即可依次运行两个爬虫、
+清洗与 Excel、统计和图表；若已有原始数据，可执行
+\texttt{python run\_all.py --skip-crawl} 跳过联网抓取。分步命令如下：
+
+\begin{verbatim}
+python run_all.py --skip-crawl
+
+cd movie_project
+python -m scrapy crawl allocine_animation
+python -m scrapy crawl rottentomatoes_animation
+cd ..
+python process_movies.py
+python make_charts.py
+\end{verbatim}
+
+两个爬虫的正式日志和结果自检文件分别位于
+\path{outputs/logs/} 与 \path{outputs/analysis/}。
+
+正式抓取日志的主要统计项见表~\ref{tab:crawl-stats}。两个 spider 均遵守
+robots 协议（各请求 1 次 robots.txt，均返回 200），并设置单域名并发 1、
+下载间隔 3 秒和 AutoThrottle。两个爬虫都在达到约 300 条后触发
+\texttt{closespider\_itemcount} 关闭：AlloCiné 写入 302 条，
+Rotten Tomatoes 写入 301 条，Rotten Tomatoes 运行中出现 1 次超时并
+重试 1 次。
+
+\begin{table}[H]
+  \centering
+  \caption{两个爬虫正式运行日志统计}\label{tab:crawl-stats}
+  \scriptsize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{p{4.2cm}p{4.7cm}p{4.7cm}}
+    \toprule
+    统计项 & AlloCiné & Rotten Tomatoes \\
+    \midrule
+    请求数 / 响应数 & 325 / 324 & 323 / 322 \\
+    HTTP 200 响应 & 324 & 322 \\
+    保存条目数 & 302 & 301 \\
+    robots.txt 请求 / 状态 & 1 / 200 & 1 / 200 \\
+    运行耗时（秒） & 1185.52 & 1250.71 \\
+    超时与重试 & 无 & 1 次超时，重试 1 次 \\
+    关闭原因 & \texttt{closespider\_itemcount} &
+    \texttt{closespider\_itemcount} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+图~\ref{fig:browser} 是浏览器中查看的两个网站页面：左侧 AlloCiné 页面
+显示“Genre : Animation”和按“Popularité”排序，右侧 Rotten Tomatoes
+页面显示 \textit{Coco} 详情及片长 1h 49m。图~\ref{fig:crawl-logs} 是
+两个爬虫日志的末尾统计片段，可以核对响应数量和关闭原因。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.42\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{images/allocine_page.png}
+    \caption{AlloCiné 动画筛选页}
+    \label{fig:allocine-page}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.42\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{images/rottentomatoes_page.png}
+    \caption{Rotten Tomatoes 详情页}
+    \label{fig:rottentomatoes-page}
+  \end{subfigure}
+  \caption{浏览器页面结构检查}\label{fig:browser}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.64\linewidth]{images/allocine_crawl.png}
+  \par\vspace{2pt}
+  \includegraphics[width=0.64\linewidth]{images/rottentomatoes_crawl.png}
+  \caption{AlloCiné（上）与 Rotten Tomatoes（下）爬虫日志末尾片段}
+  \label{fig:crawl-logs}
+\end{figure}
+
+\subsection{清洗与 Excel 结果}
+
+执行 \path{process_movies.py} 后输出 AlloCiné 有效记录 266 条、
+Rotten Tomatoes 有效记录 294 条、共有影片 96 部。图~\ref{fig:excel-preview}
+是最终 Excel 第一张工作表前 12 行的节选，可以看到评分从 9.0 开始降序，
+相同评分按评价人数排序，片长为整数，评分按两位小数显示。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.70\linewidth]{images/excel_preview.png}
+  \caption{最终 Excel 的 AlloCiné 动画页节选}\label{fig:excel-preview}
+\end{figure}
+
+\path{outputs/analysis/verification.json} 中三项基本检查均为
+\texttt{true}：七个工作表数量和顺序正确；AlloCiné 266 部、Rotten
+Tomatoes 294 部，均不少于 200 部；共有影片 96 部，不少于 20 部。
+脚本没有逐行检查每个日期、片长和主演格式，只确认了文件能正常打开和
+主要数量满足要求。
+
+\section{分析一：两站评分是否存在系统性偏差}
+
+对 96 部共有影片计算“Rotten Tomatoes 评分减 AlloCiné 评分”，主要指标见
+表~\ref{tab:score-bias}。两站平均分分别为 8.477 和 7.896，平均差为
+0.581 分；RT 更高的有 62 部，其余 34 部不高于 AlloCiné。
+
+\begin{table}[H]
+  \centering
+  \caption{共有影片评分偏差}\label{tab:score-bias}
+  \small
+  \begin{tabular}{lr}
+    \toprule
+    指标 & 数值 \\
+    \midrule
+    共有影片数量 & 96 \\
+    AlloCiné / Rotten Tomatoes 平均分 & 7.896 / 8.477 \\
+    平均差（RT $-$ AlloCiné） & 0.581 \\
+    RT 更高 / 未更高 & 62 / 34 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+这说明 RT 在该共同样本上存在一定程度的平均偏高，62 部影片在 RT 上
+得分更高，但仍有 34 部持平或更低，不能理解为每一部影片都是 RT 更高。
+评分差最大的 5 部影片见表~\ref{tab:gaps}：
+\textit{PAW Patrol: The Movie} 相差 4.2 分，
+\textit{Gabby's Dollhouse: The Movie} 相差 4.0 分；反向差异最大的是
+\textit{In Waves}，差值为 $-3.2$ 分。
+
+\begin{table}[H]
+  \centering
+  \caption{两站评分差最大的 5 部影片}\label{tab:gaps}
+  \begin{tabular}{>{\raggedright\arraybackslash}p{6.2cm}rrr}
+    \toprule
+    片名 & AlloCiné & RT & 差值（RT $-$ AlloCiné） \\
+    \midrule
+    PAW Patrol: The Movie & 5.20 & 9.40 & 4.20 \\
+    Gabby's Dollhouse: The Movie & 5.20 & 9.20 & 4.00 \\
+    PAW Patrol: The Dino Movie & 6.20 & 9.40 & 3.20 \\
+    In Waves & 8.40 & 5.20 & $-3.20$ \\
+    David & 7.00 & 9.60 & 2.60 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.43\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{images/rating_scatter.png}
+    \caption{两站评分散点}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.43\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{images/rating_difference_hist.png}
+    \caption{评分差分布}
+  \end{subfigure}
+  \caption{共有影片评分对比}\label{fig:score-compare}
+\end{figure}
+
+图~\ref{fig:score-compare} 中，较多散点位于对角虚线之上，和平均差为正
+一致；但点的分布较散，个别影片偏离明显。可能原因是两站用户群体、评价
+习惯和影片受众不同：AlloCiné 对部分商业儿童动画评分较低，而 RT 观众
+平均分波动较小、集中度较高。因此，只能说 RT 平均偏高，不能认为所有
+影片的差异都一样。
+
+\section{分析二：综合口碑分与单站排名的差异}
+
+以 RT 单站排名为基准，综合口碑分使 96 部影片的平均绝对名次变化达到
+16.12 位，说明综合口径并非简单重复单站排名。变化最大的 5 部影片见
+表~\ref{tab:rank-change} 和图~\ref{fig:rank-changes}。
+
+\begin{table}[H]
+  \centering
+  \caption{综合排名与 RT 单站排名差异较大的影片}\label{tab:rank-change}
+  \small
+  \begin{tabular}{>{\raggedright\arraybackslash}p{6.3cm}rrrr}
+    \toprule
+    片名 & 综合分 & 综合名次 & RT 名次 & 变化 \\
+    \midrule
+    PAW Patrol: The Movie & 7.07 & 95 & 12 & $-83$ \\
+    PAW Patrol: The Dino Movie & 7.76 & 83 & 11 & $-72$ \\
+    Gabby's Dollhouse: The Movie & 7.37 & 89 & 25 & $-64$ \\
+    David & 8.42 & 47 & 7 & $-40$ \\
+    Coyote vs. Acme & 8.12 & 69 & 30 & $-39$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+下降最明显的影片都是“RT 高、AlloCiné 低”的分歧影片。以
+\textit{PAW Patrol: The Movie} 为例，两站评分 5.2 与 9.4，差值 4.2，
+一致性项 \(C=5.8\)，加权项约 7.216，因此
+\(0.90\times7.216+0.10\times5.8\approx7.07\)，综合名次从 RT 第 12
+降到第 95。相反，\textit{The Lion King} 的两站评分为 9.0 和 8.0，
+且两项评价人数很高，综合分 8.53，从 RT 第 67 名升至第 34 名；
+\textit{Toy Story 3} 因两站均为 8.8 且评价量较高，从第 31 名升至第
+8 名；\textit{Up} 从第 42 名升至第 17 名。综合分前 5 名为
+\textit{The Wild Robot}（9.19）、\textit{Spirited Away}（9.15）、
+\textit{Spider-Man: Across the Spider-Verse}（9.13）、\textit{Coco}
+（9.10）和 \textit{Ne Zha II}（9.04）。其中
+\textit{Spirited Away} 就是新匹配成功的《千与千寻》。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.62\linewidth]{images/rank_changes.png}
+  \caption{综合口碑分与 RT 单站排名的名次变化}\label{fig:rank-changes}
+\end{figure}
+
+\section{共有影片热度结果}
+
+热度按课程定义取“评价人数 + 想看人数”。共有影片热度前 5 名见
+表~\ref{tab:heat-top}。\textit{The Lion King}
+热度最高（评价总人数 339057、想看总人数 2224），但两站评分为 9.0 和
+8.0，综合分 8.53，并非综合口碑第一。评分反映评价水平，热度反映关注
+和参与规模，两者是不同维度的数据。
+
+\begin{table}[H]
+  \centering
+  \caption{共有影片热度前 5 名}\label{tab:heat-top}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{rlrrrr}
+    \toprule
+    序号 & 片名 & 评价总人数 & 想看总人数 & AlloCiné & RT \\
+    \midrule
+    1 & The Lion King & 339057 & 2224 & 9.0 & 8.0 \\
+    2 & Ratatouille & 332102 & 1237 & 8.6 & 8.2 \\
+    3 & Shrek & 328125 & 647 & 8.4 & 7.8 \\
+    4 & WALL-E & 315379 & 2295 & 8.8 & 8.6 \\
+    5 & Finding Nemo & 315104 & 763 & 8.4 & 7.6 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{综合口碑分的合理性、不足与改进}
+
+式~\eqref{eq:composite} 的设计比较简单：对数权重让评价或想看规模大的
+影片拥有更高证据量，同时避免几十万与几百的线性差距过大；取
+\(\max(N,W)\) 而不是 \(N+W\)，可以避免把可能重叠的两种关注行为重复
+相加，也让缺少想看人数的 RT 自然以评价人数作为证据。一致性项
+\(C=10-|S_A-S_R|\) 对两站严重分歧的影片扣分。删除额外加分项后，
+综合分只由“加权评分”和“一致性”两部分组成，计算过程更容易解释。
+
+本方法仍有不足：RT 无想看人数，标准字段仍以 0 代替，综合权重只能用
+评价人数作为参与规模；用较大值概括两种关注行为仍是一种自定义近似；
+RT 评价人数是
+\texttt{25,000+} 一类区间，清洗取了下界；RT 无制片国家/地区，独立条目
+只能保留“未提供”；跨站匹配虽然已经同时使用主标题、别名和严格元数据
+兜底，但地区译名完全不同的影片仍可能漏配，元数据有歧义时也会主动放弃；
+0.90 和 0.10 是自定义权重；排序时只比较分数，同分
+影片没有再做复杂的并列排名规则；抓取样本只到每站约 300 条，不能代表
+全部动画影片。
+
+改进方向也比较直接：补全 Rotten Tomatoes 缺失的国家/地区字段；区分
+“没有想看人数”和“想看人数为 0”；为同分影片增加一个简单的评价人数
+排序规则；扩大抓取数量；如果老师要求更细，再比较其他权重下排名是否
+变化。
+
+\section{总结}
+
+本次大作业完成了从浏览器结构检查、robots 核对、Scrapy 两级抓取、原始
+JSON 保存、数据清洗、跨站匹配、Excel 七表生成到统计分析的完整流程。
+最终得到 AlloCiné 有效动画影片 266 部、Rotten Tomatoes 294 部、共有
+影片 96 部，均超过课程要求。分析得出：RT 平均分比 AlloCiné 高 0.581
+分，但不同影片差异较大；简化后的综合口碑分相对 RT 单站排名平均改变
+16.12 位；热度榜反映关注和参与规模，综合口碑榜反映评分质量。
+
+本次大作业中，按照费心程度来排序，从低到高依次是：脚手架和标准数据流 \to 针对具体网站做可靠采集 \to 定义字段语义和清洗规则 \to 跨站实体匹配与分析判断。
+其中《千与千寻》的例子最让我感到头疼，于是我思考出了一套根据元数据来进行匹配的方法。由于两个站都没有IMDb这种唯一性标识，故将两个不同的影片判定成同一个影片是很难的工作。
+这与实际工作中的“电商比价引擎”要达成的目的很像，比如如何判断\texttt{iPhone 15 128GB 黑色 国行}和\texttt{苹果15 256GB 午夜色 港版无锁}是不是一个商品，只不过他们利用了更多NLP和先进的技术，而我做的仅仅是启发式的规则。
+
+其实这个大作业的价值并不在于让我搭建一个Scrapy工程，而是让我在工程中不断思考业务价值，在业务中完善工程实现，这也与我在电商实习的经历很类似。
+说到AI使用，其实无论是在实习中还是本次大作业中，都是十分类似的。在电商的项目中，沉重的Java工程让我们常常没有办法也没有精力去读完所有源代码，只能靠对分层的理解和工程契约（也许是约定俗成，也许是PRD）配合AI来快速理解别人写下的代码。
+而在这个过程中，“写脚手架”恰恰是最没有用的——而“搞通数据链路、根据业务需求微调工程”才是价值所在。
+
+在AI还没有出现的“古代”，古人不也是GitHub上面克隆一个项目，然后CSDN上翻一翻“Scrapy怎么配置”吗？然后古代人再在别人的代码上根据自己的业务修改，这也是他最需要耗费精力的地方。
+其实AI的出现只是对框架层的使用上降低了门槛，对于业务的理解上却丝毫没有使门槛降低。做出程序很简单，但是做出符合业务逻辑的、解决业务痛点的很难。
+
+这就是我对这门课的思考。
