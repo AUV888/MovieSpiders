@@ -9,7 +9,7 @@
 
 输出：
     outputs/analysis/*.png
-    fake_report/images/*.png
+    report/images/*.png
 """
 
 import csv
@@ -25,7 +25,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROCESSED_DIR = os.path.join(BASE_DIR, "data", "processed")
 ANALYSIS_DIR = os.path.join(BASE_DIR, "outputs", "analysis")
 LOG_DIR = os.path.join(BASE_DIR, "outputs", "logs")
-REPORT_IMAGE_DIR = os.path.join(BASE_DIR, "fake_report", "images")
+REPORT_IMAGE_DIR = os.path.join(BASE_DIR, "report", "images")
 
 
 def read_csv(path):

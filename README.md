@@ -42,8 +42,7 @@ python make_charts.py
 - `data/processed/*.csv`
 - `影视口碑信息汇总.xlsx`
 - `outputs/analysis/*.json|*.csv|*.png`
-- `real_report/real_report.md`
-- `fake_report/lab_report.pdf`
+- `report/lab_report.pdf`
 
 ## 主要模块
 
